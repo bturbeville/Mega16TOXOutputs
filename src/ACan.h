@@ -1,23 +1,26 @@
-
+// ACan.h -- OpenLCB CAN driver for an MCP2515 using Pierre Molinaro's ACAN2515.
 //
-// ACan.h
+// Based on ACan.h by David Harris (2024-11-02) from OpenLCB_Single_Thread.
+// This local copy takes precedence over the library's and differs in that:
+//   - the 10 ms pause after every transmitted frame is configurable
+//     (ACAN_TX_DELAY_MS, default 0), with a deeper transmit queue instead;
+//   - configuration errors are reported through the debug output;
+//   - unused members and compile-time chatter are removed.
 //
+// Define before including: ACAN_FREQ, ACAN_CS_PIN, ACAN_INT_PIN, and
+// optionally ACAN_RX_NBUF, ACAN_TX_NBUF, ACAN_TX_DELAY_MS.
 //
-//  Created by David Harris 2024.11.02
-//
-//
-
-#pragma message("!!! compiling ACan.h ")
+// Must be included in exactly one translation unit (it defines globals).
 
 #ifndef ACan_H
 #define ACan_H
 
-#include <stdio.h>
+#include <ACAN2515.h>
+#include <SPI.h>
 #include "OlcbCan.h"
-#include "debugging.h"
 
 #if !defined(ACAN_FREQ) || !defined(ACAN_CS_PIN) || !defined(ACAN_INT_PIN)
-  #pragma message "Must define ACAN_FREQ, ACAN_CS_PIN, ACAN_INT_PIN"
+  #error "Define ACAN_FREQ, ACAN_CS_PIN and ACAN_INT_PIN before including ACan.h"
 #endif
 #ifndef ACAN_RX_NBUF
   #define ACAN_RX_NBUF 4
@@ -25,117 +28,67 @@
 #ifndef ACAN_TX_NBUF
   #define ACAN_TX_NBUF 2
 #endif
+#ifndef ACAN_TX_DELAY_MS
+  #define ACAN_TX_DELAY_MS 0
+#endif
 
-#pragma message ACan for MCP2515
+#define ACAN_BITRATE 125000UL   // OpenLCB/LCC CAN bit rate
 
-#include <ACAN2515.h>
-#include <SPI.h>
-
+// Stops processCAN.h from selecting the library's own MCP2515 driver.
 #define NOCAN
 
 ACAN2515 acan_can(ACAN_CS_PIN, SPI, ACAN_INT_PIN);
 
 class OlcbCanClass : public OlcbCan {
   public:
-    static uint32_t mpu_freq;       // mpu frequency
-    static uint32_t bus_speed;      // bus speed
-    static uint8_t cs_pin;          // chip select pin
-    static uint8_t int_pin;         // chip interrupt pin
-    //ACAN2515* acan_can;
-    void init();                    // initialization
-    uint8_t avail();                // read rxbuffer available
-    uint8_t read();                 // read a buffer
-    uint8_t txReady();              // write txbuffer available
-    uint8_t write(long timeout);    // write, 0= immediately or fail; 0< if timeout occurs fail
-    uint8_t write();                // write immediately or fail
-    void process();
+    void init();                    // start SPI and the MCP2515
+    uint8_t avail()   { return 1; } // read() reports whether a frame was there
+    uint8_t read();                 // fetch one extended data frame; 0 if none
+    uint8_t txReady() { return 1; } // write() queues and waits if needed
+    uint8_t write(long timeout);    // queue this frame (timeout ignored)
+    uint8_t write()   { return write(0L); }
+    void process()    { acan_can.poll(); }
 };
 
-void OlcbCanClass::init(){
-    SPI.begin();
-    //Serial.print ("ACAN_FREQ: ") ;
-    //Serial.println (ACAN_FREQ) ;
-    ACAN2515Settings settings(ACAN_FREQ, 125000UL);
-    settings.mRequestedMode = ACAN2515Settings::NormalMode;
-    settings.mReceiveBufferSize = ACAN_RX_NBUF;
-    settings.mTransmitBuffer0Size = ACAN_TX_NBUF;
-    const uint16_t errorCode = acan_can.begin (settings, [] { acan_can.isr () ; }) ;
-    #if 0
-    Serial.begin(115200); delay(500); 
-    if (errorCode == 0) {
-      #if 0
-      Serial.print ("Bit Rate prescaler: ") ;
-      Serial.println (settings.mBitRatePrescaler) ;
-      Serial.print ("Propagation Segment: ") ;
-      Serial.println (settings.mPropagationSegment) ;
-      Serial.print ("Phase segment 1: ") ;
-      Serial.println (settings.mPhaseSegment1) ;
-      Serial.print ("Phase segment 2: ") ;
-      Serial.println (settings.mPhaseSegment2) ;
-      Serial.print ("SJW: ") ;
-      Serial.println (settings.mSJW) ;
-      Serial.print ("Triple Sampling: ") ;
-      Serial.println (settings.mTripleSampling ? "yes" : "no") ;
-      Serial.print ("Actual bit rate: ") ;
-      Serial.print (settings.actualBitRate ()) ;
-      Serial.println (" bit/s") ;
-      Serial.print ("Exact bit rate ? ") ;
-      Serial.println (settings.exactBitRate () ? "yes" : "no") ;
-      Serial.print ("Sample point: ") ;
-      Serial.print (settings.samplePointFromBitStart ()) ;
-      Serial.println ("%") ;
-      #endif
-    }else{
-      Serial.print ("Configuration error 0x") ;
-      Serial.println (errorCode, HEX) ;
-    }
-    #endif
+void OlcbCanClass::init() {
+  SPI.begin();
+  ACAN2515Settings settings(ACAN_FREQ, ACAN_BITRATE);
+  settings.mRequestedMode       = ACAN2515Settings::NormalMode;
+  settings.mReceiveBufferSize   = ACAN_RX_NBUF;
+  settings.mTransmitBuffer0Size = ACAN_TX_NBUF;
+  const uint16_t errorCode = acan_can.begin(settings, [] { acan_can.isr(); });
+#ifdef DEBUG
+  if (errorCode != 0) {
+    DEBUG.print(F("\nMCP2515 configuration error 0x"));
+    DEBUG.println(errorCode, HEX);
+  }
+#else
+  (void)errorCode;
+#endif
 }
-uint8_t OlcbCanClass::avail() {
-    return 1;
+
+uint8_t OlcbCanClass::read() {
+  CANMessage frame;
+  if (!acan_can.receive(frame)) return 0;
+  if (frame.rtr || !frame.ext) return 0;    // OpenLCB uses extended data frames only
+  id     = frame.id;
+  length = frame.len;
+  memcpy(data, frame.data, length);
+  return 1;
 }
-uint8_t OlcbCanClass::read(){
-    //acan_can.poll();
-    CANMessage frame;
-    if(!acan_can.receive(frame)) return 0;
-    if(frame.rtr) return 0;
-    if(!frame.ext) return 0;
-    id = frame.id;
-    length = frame.len;
-    memcpy(data, frame.data, length);
-    return 1;
-}
-uint8_t OlcbCanClass::txReady(){
-    return 1;
-}
-uint8_t OlcbCanClass::write(long timeout){
-    #if 0
-    Serial.print("\n>>>");
-    Serial.print(id,HEX);
-    Serial.print(":");
-    Serial.print(length);
-    Serial.print(":");
-    for(int i=0;i<length;i++) {
-      if(data[i]<16) Serial.print(0);
-      Serial.print(data[i],HEX);
-    }
-    #endif
-    CANMessage frame;
-    frame.id = id;
-    frame.ext = true;
-    frame.rtr = false;
-    frame.len = length;
-    memcpy(frame.data, data, length);
-    while(!acan_can.tryToSend(frame));
-    //Serial.print(" OK");
-    delay(10);
-    return 1;
-}
-uint8_t OlcbCanClass::write(){
-    return write(0L);
-}
-void OlcbCanClass::process() {
-  acan_can.poll();
+
+uint8_t OlcbCanClass::write(long /*timeout*/) {
+  CANMessage frame;
+  frame.id  = id;
+  frame.ext = true;
+  frame.rtr = false;
+  frame.len = length;
+  memcpy(frame.data, data, length);
+  while (!acan_can.tryToSend(frame)) { }    // queue full: wait for the ISR to drain it
+#if ACAN_TX_DELAY_MS > 0
+  delay(ACAN_TX_DELAY_MS);
+#endif
+  return 1;
 }
 
 #endif // ACan_H
