@@ -22,9 +22,9 @@ Built on [OpenLCB_Single_Thread](https://github.com/openlcb/OpenLCB_Single_Threa
 - Arduino Mega 2560 (or compatible)
 - MCP2515 CAN module (TJA1050 or similar transceiver). Most cheap modules have an **8 MHz**
   crystal; if yours says 16.000, set `ACAN_FREQ` in `src/Config.h`.
-- Driver stages for the turnout coils and any load heavier than an LED. The Mega's pins are
-  rated 20 mA (40 mA absolute max), so use a ULN2803, MOSFETs, relays or a dual-coil
-  turnout driver board, with flyback diodes on inductive loads.
+- For the turnouts, use an H-bridge for the Kato versions like the L298N dual H-Bridge from 
+Amazon.  Output pins are limited to 20ma on the Mega so anything more than a single LED will
+need a driver.
 
 ### Pin map
 
